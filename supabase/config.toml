@@ -1,0 +1,4 @@
+project_id = "spendwise"
+
+[functions.process-import]
+verify_jwt = true
