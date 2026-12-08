@@ -5,3 +5,4 @@ dist
 !.env.example
 android/.gradle
 android/local.properties
+supabase/.temp/
