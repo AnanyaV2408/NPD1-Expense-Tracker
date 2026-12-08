@@ -32,8 +32,10 @@ export default function ReviewQueue({ client, candidates, accounts, categories, 
     if (!candidate.source_document_path) return
     const [bucket, ...pathParts] = candidate.source_document_path.split('/')
     if (!['receipts', 'statements'].includes(bucket) || !pathParts.length) return
-    const { data } = await client.storage.from(bucket).createSignedUrl(pathParts.join('/'), 300)
-    if (data?.signedUrl) setPreview(data.signedUrl)
+    const { data } = await client.functions.invoke('storage-access', {
+      body: { action: 'create_download_url', bucket_id: bucket, object_path: pathParts.join('/') },
+    })
+    if (data?.signed_url) setPreview(String(data.signed_url))
   }
 
   async function approve(event: FormEvent<HTMLFormElement>) {

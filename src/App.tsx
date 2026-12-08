@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { Activity, Archive, ArrowDownLeft, ArrowLeftRight, ArrowUpRight, BarChart3, Bell, CalendarDays, Check, ChevronDown, CircleHelp, CreditCard, Download, FileUp, Flag, LayoutDashboard, LogOut, Menu, Pencil, Plus, Search, Settings, ShieldCheck, Sparkles, Wallet, X } from 'lucide-react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis } from 'recharts'
 import { formatINR, parseRupeesToPaise, summarizeEntries } from './lib/money'
+import { restoreTableSession, signInWithTable, signOutFromTable, signUpWithTable, type AuthSession } from './lib/auth'
 import { hasSupabaseConfig, supabase } from './lib/supabase'
 import type { Account, Budget, Category, Transaction, TransactionKind } from './types'
 import ImportPage from './components/ImportPage'
@@ -33,7 +34,7 @@ function budgetSpend(rows: MonthRow[], categoryId: string | null) {
 }
 
 export default function App() {
-  const [session, setSession] = useState<any>(null)
+  const [session, setSession] = useState<AuthSession | null>(null)
   const [authReady, setAuthReady] = useState(false)
   const [page, setPage] = useState<Page>('Overview')
   const [transactions, setTransactions] = useState<Transaction[]>([])
@@ -56,10 +57,14 @@ export default function App() {
   const [kindFilter, setKindFilter] = useState('all')
 
   useEffect(() => {
+    let active = true
     if (!supabase) { setAuthReady(true); return }
-    void supabase.auth.getSession().then(({ data }) => { setSession(data.session); setAuthReady(true) })
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, next) => setSession(next))
-    return () => listener.subscription.unsubscribe()
+    void restoreTableSession().then(restored => {
+      if (!active) return
+      setSession(restored)
+      setAuthReady(true)
+    })
+    return () => { active = false }
   }, [])
 
   const loadData = useCallback(async () => {
@@ -104,7 +109,7 @@ export default function App() {
   }), [monthRows])
 
   async function addTransaction(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if (!supabase) return
+    event.preventDefault(); if (!supabase || !session) return
     const form = new FormData(event.currentTarget)
     const amount = parseRupeesToPaise(String(form.get('amount') ?? ''))
     if (!amount) { setError('Enter an amount greater than zero with up to two decimal places.'); return }
@@ -128,7 +133,7 @@ export default function App() {
   function openEditTransaction(transaction: Transaction) { setEditingTransaction(transaction); setModal(true) }
 
   async function addAccount(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if (!supabase) return
+    event.preventDefault(); if (!supabase || !session) return
     const form = new FormData(event.currentTarget)
     const opening = String(form.get('opening') || '').trim() ? parseRupeesToPaise(String(form.get('opening'))) : 0
     if (opening === null) { setError('Enter a valid opening balance with up to two decimal places.'); return }
@@ -138,7 +143,7 @@ export default function App() {
   }
 
   async function addBudget(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if (!supabase) return
+    event.preventDefault(); if (!supabase || !session) return
     const form = new FormData(event.currentTarget)
     const amount = parseRupeesToPaise(String(form.get('amount') || ''))
     if (!amount) { setError('Enter a budget greater than zero with up to two decimal places.'); return }
@@ -147,17 +152,32 @@ export default function App() {
     setBudgetModal(false); setError(''); await loadData()
   }
 
+  async function handleSignOut() {
+    await signOutFromTable()
+    setSession(null)
+    setTransactions([])
+    setCategories([])
+    setAccounts([])
+    setAccountBalances({})
+    setBudgets([])
+    setMonthRows([])
+    setCandidates([])
+    setCards([])
+    setError('')
+    setPage('Overview')
+  }
+
   if (!authReady) return <div className="loading-screen"><span className="loader" /> Opening your workspace…</div>
   if (!hasSupabaseConfig) return <SetupScreen />
-  if (!session) return <AuthScreen />
+  if (!session) return <AuthScreen onAuthenticated={setSession} />
 
-  const displayName = session.user.user_metadata?.display_name || session.user.email?.split('@')[0] || 'there'
+  const displayName = session.user.display_name || session.user.email.split('@')[0] || 'there'
   return <div className="app-shell">
     <aside className={`sidebar ${mobileMenu ? 'open' : ''}`}>
       <div className="brand"><div className="brand-mark"><Activity size={19} strokeWidth={2.5} /></div><span>spendwise</span><button className="mobile-close icon-button" onClick={() => setMobileMenu(false)} aria-label="Close menu"><X size={18} /></button></div>
       <div className="workspace-tag"><span className="live-dot" /> PERSONAL SPACE <ChevronDown size={13} /></div>
       <nav className="main-nav">{navigation.map(({ label, icon: Icon }) => <button key={label} className={`nav-item ${page === label ? 'active' : ''}`} onClick={() => { setPage(label); setMobileMenu(false) }}><Icon size={17} strokeWidth={1.9} /><span>{label}</span>{label === 'Review Queue' && candidates.length > 0 && <span className="nav-count">{candidates.length}</span>}</button>)}</nav>
-      <div className="sidebar-bottom"><div className="plan-card"><div className="plan-icon"><Sparkles size={15} /></div><div><strong>Your money, in focus</strong><p>Every small step adds up.</p></div></div><div className="user-block"><div className="avatar">{displayName.slice(0, 1).toUpperCase()}</div><div className="user-details"><strong>{displayName}</strong><span>Personal account</span></div><button className="icon-button" title="Sign out" onClick={() => void supabase?.auth.signOut()}><LogOut size={16} /></button></div></div>
+      <div className="sidebar-bottom"><div className="plan-card"><div className="plan-icon"><Sparkles size={15} /></div><div><strong>Your money, in focus</strong><p>Every small step adds up.</p></div></div><div className="user-block"><div className="avatar">{displayName.slice(0, 1).toUpperCase()}</div><div className="user-details"><strong>{displayName}</strong><span>Personal account</span></div><button className="icon-button" title="Sign out" onClick={() => void handleSignOut()}><LogOut size={16} /></button></div></div>
     </aside>
     {mobileMenu && <button className="scrim" aria-label="Close navigation" onClick={() => setMobileMenu(false)} />}
     <main className="main-area">
@@ -167,14 +187,14 @@ export default function App() {
         {loading && <div className="sync-strip"><span className="loader small" /> Syncing your financial data…</div>}
         {page === 'Overview' && <Dashboard displayName={displayName} totals={totals} transactions={transactions} monthRows={monthRows} chartData={chartData} budgets={budgets} onAdd={openNewTransaction} onEdit={openEditTransaction} onArchive={archiveTransaction} onNavigate={setPage} />}
         {page === 'Transactions' && <TransactionsPage items={filtered} search={search} setSearch={setSearch} kindFilter={kindFilter} setKindFilter={setKindFilter} onAdd={openNewTransaction} onEdit={openEditTransaction} onArchive={archiveTransaction} />}
-        {page === 'Import Transactions' && supabase && <ImportPage client={supabase} userId={session.user.id} accounts={accounts} cards={cards} onComplete={() => void loadData()} />}
+        {page === 'Import Transactions' && supabase && <ImportPage client={supabase} accounts={accounts} cards={cards} onComplete={() => void loadData()} />}
         {page === 'Review Queue' && supabase && <ReviewQueue client={supabase} candidates={candidates} accounts={accounts} categories={categories} onChanged={() => void loadData()} />}
         {page === 'Budgets' && <BudgetsPage budgets={budgets} rows={monthRows} onAdd={() => setBudgetModal(true)} />}
         {page === 'Analytics & Reports' && <AnalyticsPage totals={totals} rows={monthRows} />}
         {page === 'Savings Goals' && <ComingSoon title="Savings goals" detail="Create goals and record contributions in a future phase." icon={<Flag />} />}
         {page === 'Accounts' && <AccountsPage accounts={accounts} balances={accountBalances} onAdd={() => setAccountModal(true)} />}
         {page === 'Credit Cards' && supabase && <CreditCardsPage client={supabase} cards={cards} transactions={transactions} onImport={() => setPage('Import Transactions')} onRefresh={() => void loadData()} refreshToken={dataVersion} />}
-        {page === 'Settings' && <SettingsPage email={session.user.email ?? ''} />}
+        {page === 'Settings' && <SettingsPage email={session.user.email} />}
       </div>
     </main>
     {modal && <TransactionModal key={editingTransaction?.id ?? 'new-transaction'} initial={editingTransaction} categories={categories} accounts={accounts} onClose={() => { setModal(false); setEditingTransaction(null) }} onSubmit={addTransaction} />}
@@ -185,10 +205,21 @@ export default function App() {
 
 function SetupScreen() { return <div className="setup-wrap"><div className="setup-card"><div className="brand setup-brand"><div className="brand-mark"><Activity size={19} /></div><span>spendwise</span></div><div className="setup-icon"><ShieldCheck size={24} /></div><p className="eyebrow">SECURE WORKSPACE SETUP</p><h1>Connect your private finance workspace</h1><p className="setup-copy">SpendWise stores financial records in your own Supabase project. Add the project URL and anon key to <code>.env</code> to continue. Private keys are never needed in the browser.</p><div className="setup-steps"><span><b>1</b> Create a Supabase project</span><span><b>2</b> Apply <code>supabase/migrations</code></span><span><b>3</b> Set the two <code>VITE_SUPABASE_*</code> values</span></div><div className="setup-note"><ShieldCheck size={16} /> No sample financial data is loaded.</div></div></div> }
 
-function AuthScreen() {
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin'); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const [sent, setSent] = useState(false)
-  async function submit(e: FormEvent<HTMLFormElement>) { e.preventDefault(); setError(''); setBusy(true); const f = new FormData(e.currentTarget); const email = String(f.get('email')); const password = String(f.get('password')); const result = mode === 'signin' ? await supabase!.auth.signInWithPassword({ email, password }) : await supabase!.auth.signUp({ email, password, options: { data: { display_name: String(f.get('name')) } } }); setBusy(false); if (result.error) setError(result.error.message); else if (mode === 'signup' && !result.data.session) setSent(true) }
-  return <div className="auth-wrap"><div className="auth-visual"><div className="auth-brand"><div className="brand-mark"><Activity size={19} /></div><span>spendwise</span></div><div className="auth-message"><span className="eyebrow">A CLEARER VIEW OF YOUR MONEY</span><h1>Feel good about<br />where it goes.</h1><p>Your financial picture, thoughtfully brought together.</p><div className="auth-orbit"><div className="orbit-ring ring-one"/><div className="orbit-ring ring-two"/><div className="orbit-center"><Activity size={26}/></div><span className="orbit-chip chip-a">₹</span><span className="orbit-chip chip-b"><ArrowDownLeft size={15}/></span><span className="orbit-chip chip-c"><BarChart3 size={15}/></span></div></div><div className="auth-foot">PRIVATE BY DESIGN <span>·</span> YOUR DATA, YOUR CALL</div></div><div className="auth-panel"><div className="auth-form-wrap"><p className="eyebrow">WELCOME {mode === 'signin' ? 'BACK' : 'TO SPENDWISE'}</p><h2>{mode === 'signin' ? 'Sign in to your account' : 'Create your account'}</h2><p className="muted">{mode === 'signin' ? 'Your financial overview is waiting.' : 'Start with a secure, private workspace.'}</p>{sent ? <div className="success-box">Check your inbox to confirm your email, then sign in.</div> : <form onSubmit={submit} className="auth-form">{mode === 'signup' && <label>Your name<input name="name" autoComplete="name" required placeholder="How should we greet you?" /></label>}<label>Email address<input type="email" name="email" required autoComplete="email" placeholder="you@example.com" /></label><label>Password<input type="password" name="password" minLength={8} required autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} placeholder="At least 8 characters" /></label>{error && <div className="form-error">{error}</div>}<button className="primary-button full" disabled={busy}>{busy ? 'Please wait…' : mode === 'signin' ? 'Sign in' : 'Create account'} <ArrowUpRight size={16}/></button></form>}<p className="auth-switch">{mode === 'signin' ? 'New to SpendWise?' : 'Already have an account?'} <button onClick={() => { setMode(mode === 'signin' ? 'signup' : 'signin'); setError(''); setSent(false) }}>{mode === 'signin' ? 'Create an account' : 'Sign in'}</button></p><p className="privacy-note"><ShieldCheck size={14}/> Your financial data is protected by your private workspace.</p></div></div></div>
+function AuthScreen({ onAuthenticated }: { onAuthenticated: (session: AuthSession) => void }) {
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin'); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); setError(''); setBusy(true)
+    const f = new FormData(e.currentTarget); const email = String(f.get('email')); const password = String(f.get('password'))
+    try {
+      const next = mode === 'signin' ? await signInWithTable(email, password) : await signUpWithTable(String(f.get('name')), email, password)
+      onAuthenticated(next)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Authentication failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <div className="auth-wrap"><div className="auth-visual"><div className="auth-brand"><div className="brand-mark"><Activity size={19} /></div><span>spendwise</span></div><div className="auth-message"><span className="eyebrow">A CLEARER VIEW OF YOUR MONEY</span><h1>Feel good about<br />where it goes.</h1><p>Your financial picture, thoughtfully brought together.</p><div className="auth-orbit"><div className="orbit-ring ring-one"/><div className="orbit-ring ring-two"/><div className="orbit-center"><Activity size={26}/></div><span className="orbit-chip chip-a">₹</span><span className="orbit-chip chip-b"><ArrowDownLeft size={15}/></span><span className="orbit-chip chip-c"><BarChart3 size={15}/></span></div></div><div className="auth-foot">PRIVATE BY DESIGN <span>·</span> YOUR DATA, YOUR CALL</div></div><div className="auth-panel"><div className="auth-form-wrap"><p className="eyebrow">WELCOME {mode === 'signin' ? 'BACK' : 'TO SPENDWISE'}</p><h2>{mode === 'signin' ? 'Sign in to your account' : 'Create your account'}</h2><p className="muted">{mode === 'signin' ? 'Your financial overview is waiting.' : 'Start with a secure, private workspace.'}</p><form onSubmit={submit} className="auth-form">{mode === 'signup' && <label>Your name<input name="name" autoComplete="name" required placeholder="How should we greet you?" /></label>}<label>Email address<input type="email" name="email" required autoComplete="email" placeholder="you@example.com" /></label><label>Password<input type="password" name="password" minLength={8} required autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} placeholder="At least 8 characters" /></label>{error && <div className="form-error">{error}</div>}<button className="primary-button full" disabled={busy}>{busy ? 'Please wait…' : mode === 'signin' ? 'Sign in' : 'Create account'} <ArrowUpRight size={16}/></button></form><p className="auth-switch">{mode === 'signin' ? 'New to SpendWise?' : 'Already have an account?'} <button onClick={() => { setMode(mode === 'signin' ? 'signup' : 'signin'); setError('') }}>{mode === 'signin' ? 'Create an account' : 'Sign in'}</button></p><p className="privacy-note"><ShieldCheck size={14}/> Credentials are stored in your Supabase users table with salted Argon2id hashing.</p></div></div></div>
 }
 
 function Dashboard({ displayName, totals, transactions, monthRows, chartData, budgets, onAdd, onEdit, onArchive, onNavigate }: { displayName: string; totals: { income: bigint; expenses: bigint }; transactions: Transaction[]; monthRows: MonthRow[]; chartData: { label: string; amount: number }[]; budgets: Budget[]; onAdd: () => void; onEdit: (t: Transaction) => void; onArchive: (t: Transaction) => void; onNavigate: (p: Page) => void }) {

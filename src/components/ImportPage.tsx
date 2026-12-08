@@ -2,13 +2,14 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { FileUp, ShieldCheck } from 'lucide-react'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { readInvokeErrorCode } from '../lib/auth'
 import type { Account } from '../types'
 
 type ImportType = 'upi_screenshot' | 'receipt' | 'bank_statement' | 'card_statement'
 type CreditCard = { id: string; nickname: string; masked_number: string | null }
-type Props = { client: SupabaseClient; userId: string; accounts: Account[]; cards: CreditCard[]; onComplete: () => void }
+type Props = { client: SupabaseClient; accounts: Account[]; cards: CreditCard[]; onComplete: () => void }
 
-export default function ImportPage({ client, userId, accounts, cards, onComplete }: Props) {
+export default function ImportPage({ client, accounts, cards, onComplete }: Props) {
   const [type, setType] = useState<ImportType>('upi_screenshot')
   const [file, setFile] = useState<File | null>(null)
   const [consent, setConsent] = useState(false)
@@ -33,24 +34,30 @@ export default function ImportPage({ client, userId, accounts, cards, onComplete
     if (type === 'bank_statement' && !accountId) { setError('Select the account for this statement.'); return }
     if (type === 'card_statement' && !cardId) { setError('Select the credit card for this statement.'); return }
     setBusy(true)
-    const safeName = file.name.replace(/[^a-zA-Z0-9._ -]/g, '_').slice(-120) || 'import'
+    const safeName = file.name.replace(/[^a-zA-Z0-9._ -]/g, '_').replace(/\.{2,}/g, '.').slice(-120) || 'import'
     const fileKey = `${type}:${accountId}:${cardId}:${file.name}:${file.size}:${file.lastModified}`
+    const contentType = imageJob ? file.type : 'text/csv'
     let objectPath = uploaded?.key === fileKey ? uploaded.path : ''
     if (!objectPath) {
-      objectPath = `${userId}/${crypto.randomUUID()}-${safeName}`
-      const { error: uploadError } = await client.storage.from(bucket).upload(objectPath, file, { contentType: imageJob ? file.type : 'text/csv', upsert: false, cacheControl: '3600' })
+      const { data: grant, error: grantError } = await client.functions.invoke('storage-access', {
+        body: { action: 'create_upload_url', bucket_id: bucket, file_name: safeName, content_type: contentType },
+      })
+      const grantErrorCode = await readInvokeErrorCode(grant, grantError)
+      if (grantError || grantErrorCode || !grant?.path || !grant?.token) {
+        setBusy(false)
+        setError(importError(String(grantErrorCode ?? 'signed_url_failed')))
+        return
+      }
+      const { error: uploadError } = await client.storage.from(bucket).uploadToSignedUrl(grant.path, grant.token, file, { contentType, cacheControl: '3600' })
       if (uploadError) { setBusy(false); setError(uploadError.message); return }
+      objectPath = grant.path
       setUploaded({ key: fileKey, path: objectPath })
     }
     const { data, error: invokeError } = await client.functions.invoke('process-import', {
       body: { job_type: type, bucket_id: bucket, object_path: objectPath, file_name: safeName, account_id: accountId || undefined, credit_card_id: cardId || undefined },
     })
     setBusy(false)
-    let errorCode = data?.error_code
-    if (invokeError && !errorCode) {
-      const response = (invokeError as Error & { context?: Response }).context
-      try { errorCode = response ? (await response.clone().json()).error_code : invokeError.message } catch { errorCode = invokeError.message }
-    }
+    const errorCode = await readInvokeErrorCode(data, invokeError)
     if (invokeError || errorCode) { setError(importError(String(errorCode ?? 'processing_failed'))); return }
     const counts = data?.counts ?? {}
     const statusMessage = data?.status === 'duplicate' ? 'This file was already imported.' : data?.status === 'processing' || data?.status === 'queued' ? 'This file is already being processed.' : 'Import processed.'
@@ -87,6 +94,7 @@ function importError(code: string): string {
     unsupported_image_type: 'The image data is not a supported JPG, PNG, or WebP file.',
     unsupported_statement_type: 'The statement file could not be read as UTF-8 CSV.',
     card_statement_invalid_amount: 'A card statement row has an invalid amount. Correct the CSV before importing it.',
+    signed_url_failed: 'Could not prepare a secure storage URL. Verify the storage-access Edge Function is deployed.',
     unauthorized: 'Your session expired. Sign in again and retry.',
   }
   return known[code] ?? `Import could not be completed (${code}). The uploaded file remains private; you can retry or remove it from Storage.`

@@ -1,4 +1,10 @@
 project_id = "spendwise"
 
+[functions.auth]
+verify_jwt = false
+
+[functions.storage-access]
+verify_jwt = false
+
 [functions.process-import]
-verify_jwt = true
+verify_jwt = false

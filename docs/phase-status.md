@@ -2,7 +2,7 @@
 
 ## Delivered in this workspace
 
-- React, TypeScript and Vite web app with Supabase authentication and private RLS-scoped finance data.
+- React, TypeScript and Vite web app with custom `public.users` + `public.user_sessions` table authentication (salted Argon2id via the `auth` Edge Function) and RLS-scoped finance data via `public.current_user_id()`.
 - Versioned core finance migration plus secure import, candidate review, approval/rejection, and card statement reconciliation migration.
 - Private receipt/statement uploads with user-scoped object paths, content validation, size caps, SHA-256 job identity and retry-safe job/line keys.
 - Server-side image OCR through Google Cloud Vision and deterministic parsing for receipt/UPI fields; OCR text stays in memory and is not persisted.
@@ -26,7 +26,7 @@
 - Edge Function secrets require `GOOGLE_CLOUD_VISION_API_KEY` and an exact `SPENDWISE_ALLOWED_ORIGINS` allowlist. Supabase's server-side service key is read only inside the Edge Function runtime.
 - Image upload includes an explicit notice that images are sent to Google Cloud Vision for OCR. OCR text is not stored.
 - No bank credentials, PINs, CVVs or full card numbers are requested or saved.
-- Apply both SQL migrations in order before running the new UI against a project. Deploy `process-import` after applying schema.
+- Apply all three SQL migrations in order before running the UI against a project. Deploy `auth`, `storage-access`, and `process-import` with `--no-verify-jwt` (each function validates `x-session-token` against `public.user_sessions`).
 
 ## Follow-up
 

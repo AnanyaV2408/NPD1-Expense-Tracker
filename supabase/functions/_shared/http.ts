@@ -1,11 +1,12 @@
-import { createClient, type SupabaseClient, type User } from 'npm:@supabase/supabase-js@2'
+import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2'
+import { sha256Hex } from './imports.ts'
 
 const allowedOrigins = (Deno.env.get('SPENDWISE_ALLOWED_ORIGINS') ?? 'http://localhost:5173')
   .split(',').map(value => value.trim()).filter(Boolean)
 
 export function corsHeaders(request: Request): Headers {
   const headers = new Headers({
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-request-id',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-request-id, x-session-token',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Vary': 'Origin',
   })
@@ -25,27 +26,50 @@ export function preflight(request: Request): Response {
   return new Response(null, { status: 204, headers: corsHeaders(request) })
 }
 
-type AuthContext = { user: User; userClient: SupabaseClient; admin: SupabaseClient }
+export type TableUser = { id: string; email: string; display_name: string }
+type AuthContext = { user: TableUser; sessionToken: string; userClient: SupabaseClient; admin: SupabaseClient }
 
-export async function requireUser(request: Request): Promise<AuthContext> {
+export function createSupabaseClients() {
   const url = Deno.env.get('SUPABASE_URL')
-  const authorization = request.headers.get('Authorization')
-  if (!url || !authorization?.startsWith('Bearer ')) throw new Error('unauthorized')
-  const token = authorization.slice('Bearer '.length)
   const publishableKeys = parseJsonEnv('SUPABASE_PUBLISHABLE_KEYS')
   const secretKeys = parseJsonEnv('SUPABASE_SECRET_KEYS')
   const publicKey = Deno.env.get('SUPABASE_ANON_KEY') ?? String(publishableKeys.default ?? '')
   const secretKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? String(secretKeys.default ?? '')
-  if (!publicKey || !secretKey) throw new Error('server_configuration')
+  if (!url || !publicKey || !secretKey) throw new Error('server_configuration')
+
+  const admin = createClient(url, secretKey, { auth: { autoRefreshToken: false, persistSession: false } })
+  return { url, publicKey, admin }
+}
+
+export async function requireUser(request: Request): Promise<AuthContext> {
+  const token = request.headers.get('x-session-token')?.trim() ?? ''
+  if (!token) throw new Error('unauthorized')
+
+  const { url, publicKey, admin } = createSupabaseClients()
+  const tokenHash = await sha256Hex(new TextEncoder().encode(token))
+  const { data: sessionRow, error: sessionError } = await admin
+    .from('user_sessions')
+    .select('user_id,expires_at')
+    .eq('token_hash', tokenHash)
+    .maybeSingle()
+
+  if (sessionError || !sessionRow || new Date(sessionRow.expires_at).getTime() <= Date.now()) {
+    throw new Error('unauthorized')
+  }
+
+  const { data: userRow, error: userError } = await admin
+    .from('users')
+    .select('id,email,display_name')
+    .eq('id', sessionRow.user_id)
+    .maybeSingle()
+
+  if (userError || !userRow) throw new Error('unauthorized')
 
   const userClient = createClient(url, publicKey, {
-    global: { headers: { Authorization: authorization } },
+    global: { headers: { 'x-session-token': token } },
     auth: { autoRefreshToken: false, persistSession: false },
   })
-  const { data, error } = await userClient.auth.getUser(token)
-  if (error || !data.user) throw new Error('unauthorized')
-  const admin = createClient(url, secretKey, { auth: { autoRefreshToken: false, persistSession: false } })
-  return { user: data.user, userClient, admin }
+  return { user: userRow as TableUser, sessionToken: token, userClient, admin }
 }
 
 function parseJsonEnv(name: string): Record<string, unknown> {
@@ -63,6 +87,8 @@ export function safeErrorCode(error: unknown): string {
     'job_update_failed', 'card_statement_create_failed', 'card_statement_lines_failed', 'card_statement_invalid_amount',
     'card_reconciliation_failed', 'card_candidate_write_failed', 'csv_unclosed_quote', 'csv_empty',
     'csv_header_empty', 'csv_columns_unsupported', 'csv_ambiguous_amount', 'csv_no_transactions', 'csv_row_limit',
+    'invalid_email', 'weak_password', 'display_name_required', 'email_already_registered', 'invalid_credentials',
+    'user_create_failed', 'session_create_failed', 'signed_url_failed',
   ])
   if (safeCodes.has(message)) return message
   if (error instanceof Error && error.name === 'ImportParseError') {
