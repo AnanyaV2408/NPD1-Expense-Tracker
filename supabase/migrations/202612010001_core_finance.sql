@@ -95,7 +95,7 @@ language sql stable security invoker set search_path = '' as $$
     and t.archived_at is null
     and (t.occurred_at at time zone coalesce(p.timezone, 'Asia/Kolkata'))::date >= p_start
     and (t.occurred_at at time zone coalesce(p.timezone, 'Asia/Kolkata'))::date < p_end
-  group by t.kind, t.category_id, c.name, local_day
+  group by t.kind, t.category_id, c.name, (t.occurred_at at time zone coalesce(p.timezone, 'Asia/Kolkata'))::date
 $$;
 revoke all on function public.get_period_summary(date, date) from public, anon;
 grant execute on function public.get_period_summary(date, date) to authenticated;

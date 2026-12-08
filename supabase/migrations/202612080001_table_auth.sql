@@ -142,6 +142,7 @@ begin
 end $$;
 
 alter table public.profiles
+  drop constraint if exists profiles_id_users_fk,
   add constraint profiles_id_users_fk foreign key (id) references public.users(id) on delete cascade;
 
 do $$
@@ -153,6 +154,7 @@ begin
     'credit_cards', 'monthly_reports', 'import_jobs', 'card_statements',
     'statement_transactions', 'transaction_matches'
   ] loop
+    execute format('alter table public.%I drop constraint if exists %I', tbl, tbl || '_user_id_users_fk');
     execute format(
       'alter table public.%I add constraint %I foreign key (user_id) references public.users(id) on delete cascade',
       tbl, tbl || '_user_id_users_fk'
@@ -162,6 +164,7 @@ end $$;
 
 alter table public.transaction_audit_logs
   alter column actor_id set default public.current_user_id(),
+  drop constraint if exists transaction_audit_logs_actor_id_users_fk,
   add constraint transaction_audit_logs_actor_id_users_fk foreign key (actor_id) references public.users(id) on delete cascade;
 
 -- Rebuild RLS policies to authorize anon/authenticated callers using public.current_user_id().
@@ -271,7 +274,7 @@ language sql stable security invoker set search_path = '' as $$
     and t.archived_at is null
     and (t.occurred_at at time zone coalesce(p.timezone, 'Asia/Kolkata'))::date >= p_start
     and (t.occurred_at at time zone coalesce(p.timezone, 'Asia/Kolkata'))::date < p_end
-  group by t.kind, t.category_id, c.name, local_day
+  group by t.kind, t.category_id, c.name, (t.occurred_at at time zone coalesce(p.timezone, 'Asia/Kolkata'))::date
 $$;
 revoke all on function public.get_period_summary(date, date) from public;
 grant execute on function public.get_period_summary(date, date) to anon, authenticated;
